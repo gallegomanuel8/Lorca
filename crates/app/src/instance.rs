@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use iced::Subscription;
 use iced::futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use iced::futures::{SinkExt, Stream, StreamExt};
-use lorca_workspace::instance::{Launch, claim};
+use lorca_workspace::instance::{InstanceFile, Launch, claim};
 
 use crate::app::Message;
 
@@ -15,6 +15,8 @@ use crate::app::Message;
 static INCOMING: Mutex<Option<UnboundedReceiver<Vec<PathBuf>>>> = Mutex::new(None);
 /// Extremo de envío del mismo canal (también lo usa «Abrir con» de macOS).
 static SENDER: OnceLock<UnboundedSender<Vec<PathBuf>>> = OnceLock::new();
+/// Archivo `instance` de esta ejecución si es la principal (se borra al cerrar).
+static OWN_FILE: OnceLock<InstanceFile> = OnceLock::new();
 
 /// Entrega `paths` a la ventana como si los hubiera mandado otra ejecución (se abren en
 /// pestañas y la ventana pasa al frente). Lo que llega antes de que la suscripción esté
@@ -48,11 +50,20 @@ pub fn start(paths: &[PathBuf]) -> bool {
         Launch::Forwarded => false,
         Launch::Standalone => true,
         Launch::Primary(server) => {
+            let _ = OWN_FILE.set(server.instance_file());
             server.serve(move |paths| {
                 let _ = sender.unbounded_send(paths);
             });
             true
         }
+    }
+}
+
+/// Al cerrar Lorca: borra el archivo de la instancia para que el próximo arranque no
+/// intente conectar con ella.
+pub fn release() {
+    if let Some(file) = OWN_FILE.get() {
+        file.release();
     }
 }
 

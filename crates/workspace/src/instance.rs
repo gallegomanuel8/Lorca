@@ -19,8 +19,13 @@ use crate::storage::write_atomic;
 /// Nombre del archivo con el puerto y la clave, dentro de la carpeta de datos.
 pub const INSTANCE_FILE: &str = "instance";
 
-/// Tiempo máximo para conectar, enviar y recibir la respuesta.
+/// Tiempo máximo para enviar y recibir la respuesta.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Tiempo máximo para conectar. Una instancia viva acepta al momento (lo hace el sistema,
+/// aunque la aplicación esté ocupada), pero en Windows conectar a un puerto local en el que
+/// ya no escucha nadie no falla enseguida: reintenta durante unos 2 s. Con un archivo
+/// obsoleto (Lorca cerrado a la fuerza), cada arranque esperaría eso.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 /// Respuesta de la instancia principal cuando acepta los archivos.
 const ACK: &[u8] = b"ok";
 /// Tamaño máximo de un mensaje (protege de conexiones ajenas que no terminan).
@@ -63,7 +68,7 @@ fn forward(file: &Path, paths: &[PathBuf]) -> bool {
         return false;
     };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, TIMEOUT) else {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(TIMEOUT));
@@ -123,6 +128,31 @@ fn random_token() -> String {
 pub struct InstanceServer {
     listener: TcpListener,
     token: String,
+    file: PathBuf,
+}
+
+/// Archivo `instance` de la instancia principal, para borrarlo al cerrar.
+#[derive(Debug, Clone)]
+pub struct InstanceFile {
+    file: PathBuf,
+    token: String,
+}
+
+impl InstanceFile {
+    /// Borra el archivo si sigue siendo el de esta instancia (otra más nueva podría haberlo
+    /// sustituido). Así el siguiente arranque no intenta conectar con una instancia que ya
+    /// no existe.
+    pub fn release(&self) {
+        let ours = std::fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|contents| {
+                parse_instance_file(&contents).map(|(_, token)| token == self.token)
+            })
+            .unwrap_or(false);
+        if ours {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
 }
 
 impl InstanceServer {
@@ -131,7 +161,19 @@ impl InstanceServer {
         let port = listener.local_addr().ok()?.port();
         let token = random_token();
         write_atomic(file, format!("{port}\n{token}\n").as_bytes()).ok()?;
-        Some(Self { listener, token })
+        Some(Self {
+            listener,
+            token,
+            file: file.to_path_buf(),
+        })
+    }
+
+    /// Archivo de esta instancia (para [`InstanceFile::release`] al cerrar).
+    pub fn instance_file(&self) -> InstanceFile {
+        InstanceFile {
+            file: self.file.clone(),
+            token: self.token.clone(),
+        }
     }
 
     /// Atiende las conexiones en un hilo propio y llama a `on_open` con las rutas de cada
@@ -207,6 +249,25 @@ mod tests {
             Launch::Forwarded
         ));
         assert_eq!(receiver.recv_timeout(TIMEOUT).unwrap(), vec![file]);
+    }
+
+    #[test]
+    fn release_removes_only_our_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(INSTANCE_FILE);
+        let Launch::Primary(first) = claim(dir.path(), &[]) else {
+            panic!("la primera ejecución debe ser la principal");
+        };
+        let first = first.instance_file();
+        // Otra instancia ha escrito el suyo: no se toca.
+        std::fs::write(&file, "4000\notra\n").unwrap();
+        first.release();
+        assert!(file.exists());
+        let Launch::Primary(second) = claim(dir.path(), &[]) else {
+            panic!("con un archivo obsoleto, la ejecución nueva es la principal");
+        };
+        second.instance_file().release();
+        assert!(!file.exists());
     }
 
     #[test]

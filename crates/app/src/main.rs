@@ -60,11 +60,13 @@ fn main() -> anyhow::Result<()> {
         },
         ..iced::window::Settings::default()
     };
-    iced::application(Lorca::boot, Lorca::update, Lorca::view)
+    let result = iced::application(Lorca::boot, Lorca::update, Lorca::view)
         .title(Lorca::title)
         .subscription(Lorca::subscription)
         .theme(Lorca::theme)
         .window(window)
-        .run()?;
+        .run();
+    instance::release();
+    result?;
     Ok(())
 }

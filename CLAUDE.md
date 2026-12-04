@@ -131,7 +131,10 @@ mensaje en español.
   - `instance`: instancia única. `claim(data_dir, rutas)` → `Launch::{Primary, Forwarded,
     Standalone}`. La principal escucha en `127.0.0.1` (puerto y clave aleatoria en
     `<datos>/instance`); las siguientes envían clave + rutas absolutas separadas por `\0` y
-    esperan `ok`. Archivo obsoleto o sin respuesta = nueva principal. En `app`,
+    esperan `ok`. Archivo obsoleto o sin respuesta = nueva principal. Conexión con 300 ms como
+    máximo (en Windows, conectar a un puerto local sin nadie reintenta unos 2 s: cada arranque
+    tras un cierre forzado esperaba eso) y el archivo se borra al cerrar (`instance::release`
+    en `main`, solo si sigue siendo el de esta instancia). En `app`,
     `instance.rs` lo arranca en `main` y entrega `Message::OpenedElsewhere` (abre y trae la
     ventana con `window::gain_focus`).
   - `config`: `Config` (`config.toml`), `ThemeMode` (auto/claro/oscuro;
