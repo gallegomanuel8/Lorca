@@ -60,6 +60,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-packager
+      # appimagetool (versión «continuous») rechaza un AppRun que no puedan ejecutar todos,
+      # y cargo-packager lo descarga con permisos 764. Se deja ya en su caché con 755: si
+      # existe, no lo vuelve a descargar.
+      - name: AppRun ejecutable para el AppImage
+        if: runner.os == 'Linux'
+        run: |
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$dir/AppRun-x86_64"
       - name: Empaquetar
         if: runner.os != 'macOS' || env.DEVELOPER_ID != 'true'
         working-directory: crates/app
