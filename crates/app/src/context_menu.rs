@@ -32,6 +32,8 @@ pub enum MenuTarget {
     View,
     /// Nombre del tema en la barra de estado.
     Theme,
+    /// Lista de todas las pestañas (botón al final de la barra de pestañas).
+    Tabs,
     /// Menú de la barra de menús dibujada (Windows y Linux), por índice en [`crate::menu::BAR`].
     MenuBar(usize),
 }
@@ -64,6 +66,8 @@ pub enum ContextAction {
     CloseSelected,
     SaveSelected,
     CopyPath(DocumentId),
+    /// Activar una pestaña (lista de pestañas).
+    ActivateTab(DocumentId),
     Reveal(DocumentId),
     Split,
     Unsplit,

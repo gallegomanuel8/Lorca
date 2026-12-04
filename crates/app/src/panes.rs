@@ -858,6 +858,22 @@ impl Lorca {
                 }
                 items
             }
+            MenuTarget::Tabs => {
+                let active = self.workspace.active_id();
+                let mut items = vec![MenuItem::Header("Pestañas abiertas".to_owned())];
+                for document in self.workspace.documents() {
+                    let mut label = document.display_name();
+                    if document.is_modified() {
+                        label.push_str("  ●");
+                    }
+                    items.push(MenuItem::check(
+                        &label,
+                        Some(document.id()) == active,
+                        Some(ContextAction::ActivateTab(document.id())),
+                    ));
+                }
+                items
+            }
             MenuTarget::MenuBar(index) => {
                 let Some(bar_menu) = menu::BAR.get(index) else {
                     return Vec::new();
@@ -1002,6 +1018,11 @@ impl Lorca {
             }
             ContextAction::GoToLine => self.open_goto(),
             ContextAction::Close(id) => self.request_close(id, Then::CloseTab),
+            ContextAction::ActivateTab(id) => {
+                self.workspace.clear_selection();
+                self.workspace.activate(id);
+                Task::none()
+            }
             ContextAction::CloseOthers(id) => {
                 let others: Vec<_> = self
                     .workspace

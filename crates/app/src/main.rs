@@ -23,6 +23,7 @@ mod palette;
 mod prompt;
 mod shortcut_labels;
 mod shortcuts;
+mod tab_strip;
 mod theme;
 mod tour;
 mod update_dialog;

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use iced::theme::Mode;
 use iced::time::{Duration, Instant};
 use iced::widget::{
-    button, column, container, mouse_area, pane_grid, pick_list, row, scrollable, space, text,
-    tooltip,
+    button, column, container, mouse_area, pane_grid, pick_list, row, scrollable, sensor, space,
+    svg, text, tooltip,
 };
 use iced::{
     Alignment, Element, Length, Point, Size, Subscription, Task, Theme, event, keyboard, system,
@@ -24,7 +24,9 @@ use lorca_workspace::{
     Workspace, data_dir,
 };
 
-use crate::context_menu::{self, ContextAction, ContextMenu, MenuTarget, click_area, context_area};
+use crate::context_menu::{
+    self, ContextAction, ContextMenu, MenuTarget, anchor_area, click_area, context_area,
+};
 use crate::dialogs;
 use crate::editor::{self, DocView, EditorAction, Metrics, apply_action};
 use crate::find::{self, FindMessage, FindState, SearchResults};
@@ -33,6 +35,7 @@ use crate::menu;
 use crate::palette::{self, Palette};
 use crate::prompt::{Prompt, SaveChoice};
 use crate::shortcuts::shortcut;
+use crate::tab_strip::{self, TabStrip};
 use crate::theme::{ActiveTheme, system_is_dark};
 use crate::update_dialog;
 use crate::updates;
@@ -128,6 +131,21 @@ pub enum Message {
     TabUnhovered(DocumentId),
     /// Botón izquierdo soltado en cualquier sitio: termina el arrastre de pestañas.
     MouseReleased,
+    /// Medidas de la barra de pestañas (ver [`TabStrip`]).
+    TabMeasured(DocumentId, f32),
+    NewTabMeasured(f32),
+    TabAreaMeasured(f32),
+    TabViewportMeasured(f32),
+    /// La fila de pestañas se ha desplazado hasta esta posición.
+    TabsScrolled(f32),
+    /// Rueda del ratón sobre la fila de pestañas.
+    TabsWheel(iced::mouse::ScrollDelta),
+    /// Flecha ‹ (−1) o › (1) pulsada, o soltada (`None`).
+    TabsArrow(Option<f32>),
+    /// Repetición mientras se mantiene pulsada una flecha.
+    TabsHoldTick(Instant),
+    /// Botón de la lista de pestañas (posición donde abrir el menú).
+    TabList(Point),
     Context(ContextAction),
     CloseContextMenu,
     Paste(Option<String>),
@@ -313,6 +331,8 @@ pub struct Lorca {
     preview_cache: HashMap<DocumentId, (u64, iced::widget::markdown::Content)>,
     window_size: Size,
     hovered_tab: Option<DocumentId>,
+    /// Fila de pestañas deslizable.
+    tab_strip: TabStrip<DocumentId>,
     /// Pestaña que se está arrastrando para reordenarla.
     dragging_tab: Option<DocumentId>,
     palette: Option<Palette>,
@@ -425,6 +445,7 @@ impl Lorca {
             preview_cache: HashMap::new(),
             window_size: WINDOW_SIZE,
             hovered_tab: None,
+            tab_strip: TabStrip::default(),
             dragging_tab: None,
             palette: None,
             native_menu: None,
@@ -527,6 +548,9 @@ impl Lorca {
         if self.session_dirty.is_some() {
             subscriptions.push(iced::time::every(SESSION_TICK).map(|_| Message::Tick));
         }
+        if self.tab_strip.holding() {
+            subscriptions.push(iced::time::every(tab_strip::HOLD_TICK).map(Message::TabsHoldTick));
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -558,7 +582,7 @@ impl Lorca {
         self.refresh_theme();
         self.sync_lsp();
         self.refresh_diagnostics();
-        Task::batch([task, self.schedule_highlight()])
+        Task::batch([task, self.schedule_highlight(), self.reveal_active_tab()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -747,6 +771,54 @@ impl Lorca {
             }
             Message::MouseReleased => {
                 self.dragging_tab = None;
+                self.tab_strip.set_hold(None);
+                Task::none()
+            }
+            Message::TabMeasured(id, width) => {
+                self.tab_strip.set_tab_width(id, width);
+                Task::none()
+            }
+            Message::NewTabMeasured(width) => {
+                self.tab_strip.set_new_tab_width(width);
+                Task::none()
+            }
+            Message::TabAreaMeasured(width) => {
+                self.tab_strip.set_area(width);
+                Task::none()
+            }
+            Message::TabViewportMeasured(width) => {
+                self.tab_strip.set_viewport(width);
+                Task::none()
+            }
+            Message::TabsScrolled(offset) => {
+                self.tab_strip.set_offset(offset);
+                Task::none()
+            }
+            Message::TabsWheel(delta) => {
+                // La rueda vertical desplaza la fila a los lados (la horizontal del
+                // touchpad ya la atiende el propio `scrollable`).
+                let (x, y) = match delta {
+                    iced::mouse::ScrollDelta::Lines { x, y } => {
+                        (x * tab_strip::WHEEL_LINE, y * tab_strip::WHEEL_LINE)
+                    }
+                    iced::mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                };
+                let delta = if y.abs() >= x.abs() { -y } else { -x };
+                self.scroll_tabs_by(delta)
+            }
+            Message::TabsArrow(direction) => {
+                self.tab_strip.set_hold(direction);
+                match direction {
+                    Some(direction) => self.scroll_tabs_by(direction * tab_strip::ARROW_STEP),
+                    None => Task::none(),
+                }
+            }
+            Message::TabsHoldTick(now) => match self.tab_strip.hold_step(now) {
+                Some(step) => self.scroll_tabs_by(step),
+                None => Task::none(),
+            },
+            Message::TabList(position) => {
+                self.open_context_menu(position, MenuTarget::Tabs);
                 Task::none()
             }
             Message::TabContextMenu(id, position) => {
@@ -1927,33 +1999,84 @@ impl Lorca {
     }
 
     fn tab_bar(&self) -> Element<'_, Message> {
-        let mut tabs: Vec<Element<'_, Message>> =
-            self.workspace.documents().map(|d| self.tab(d)).collect();
-        // Botón de nueva pestaña justo a la derecha de la última.
+        let order = self.workspace.tabs();
+        let overflows = self.tab_strip.overflows(order);
+        let mut tabs: Vec<Element<'_, Message>> = self
+            .workspace
+            .documents()
+            .map(|d| {
+                let id = d.id();
+                // Ancho de cada pestaña para saber si caben y dónde está cada una. La
+                // clave hace que se mida de nuevo si en ese hueco pasa a haber otra.
+                sensor(self.tab(d))
+                    .key(id)
+                    .anticipate(f32::MAX)
+                    .on_show(move |size| Message::TabMeasured(id, size.width))
+                    .on_resize(move |size| Message::TabMeasured(id, size.width))
+                    .into()
+            })
+            .collect();
+        // Botón de nueva pestaña: justo a la derecha de la última o, si no caben, fijo a
+        // la derecha de la barra.
         let new_tab = button(text("+").size(16))
             .padding([2, 10])
             .style(button::text)
             .on_press(Message::NewDocument);
-        tabs.push(
-            tooltip(
-                new_tab,
-                container(
-                    text(format!("Nueva pestaña ({})", crate::shortcut_labels::NEW)).size(12),
-                )
+        let new_tab: Element<'_, Message> = sensor(tooltip(
+            new_tab,
+            container(text(format!("Nueva pestaña ({})", crate::shortcut_labels::NEW)).size(12))
                 .padding(6)
                 .style(container::rounded_box),
-                tooltip::Position::Bottom,
-            )
-            .into(),
-        );
-        let bar = scrollable(row(tabs).spacing(2).align_y(Alignment::End)).direction(
-            scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(3).scroller_width(3),
+            tooltip::Position::Bottom,
+        ))
+        .on_resize(|size| Message::NewTabMeasured(size.width))
+        .into();
+        let mut new_tab = Some(new_tab);
+        if !overflows {
+            tabs.extend(new_tab.take());
+        }
+        let strip = scrollable(
+            row(tabs)
+                .spacing(tab_strip::SPACING)
+                .align_y(Alignment::End),
+        )
+        .id(tab_strip::SCROLL_ID)
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new().width(3).scroller_width(3),
+        ))
+        .on_scroll(|viewport| Message::TabsScrolled(viewport.absolute_offset().x))
+        .width(Length::Fill);
+        let strip = sensor(mouse_area(strip).on_scroll(Message::TabsWheel))
+            .on_resize(|size| Message::TabViewportMeasured(size.width));
+
+        let mut area: Vec<Element<'_, Message>> = Vec::new();
+        if overflows {
+            area.push(self.tab_arrow(order, -1.0));
+        }
+        area.push(strip.into());
+        if overflows {
+            area.push(self.tab_arrow(order, 1.0));
+            area.extend(new_tab);
+        }
+        // La zona mide lo mismo con flechas o sin ellas: con ella se decide si caben.
+        let area = sensor(row(area).align_y(Alignment::Center).width(Length::Fill))
+            .on_resize(|size| Message::TabAreaMeasured(size.width));
+
+        // Lista de todas las pestañas.
+        let list = tooltip(
+            anchor_area(
+                container(tab_bar_icon(CHEVRON_DOWN, true)).padding([5, 8]),
+                Message::TabList,
             ),
+            container(text("Todas las pestañas").size(12))
+                .padding(6)
+                .style(container::rounded_box),
+            tooltip::Position::Bottom,
         );
+
         // La barra es más oscura (o más clara, en temas claros) que el editor; la pestaña
         // activa toma el color del editor para que parezca unida a él.
-        let bar = container(bar)
+        let bar = container(row![area, list].align_y(Alignment::Center))
             .padding(iced::Padding {
                 top: 4.0,
                 left: 4.0,
@@ -1969,6 +2092,53 @@ impl Lorca {
                     .background(theme.extended_palette().background.strong.color)),
         ]
         .into()
+    }
+
+    /// Flecha ‹ (`direction` −1) o › (1) de la barra de pestañas: un paso por clic y
+    /// repetición mientras se mantiene pulsada.
+    fn tab_arrow(&self, order: &[DocumentId], direction: f32) -> Element<'_, Message> {
+        let enabled = self.tab_strip.can_scroll(order, direction);
+        let icon = if direction < 0.0 {
+            CHEVRON_LEFT
+        } else {
+            CHEVRON_RIGHT
+        };
+        let arrow = container(tab_bar_icon(icon, enabled)).padding([5, 4]);
+        if !enabled {
+            return arrow.into();
+        }
+        mouse_area(arrow)
+            .on_press(Message::TabsArrow(Some(direction)))
+            .on_release(Message::TabsArrow(None))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    }
+
+    /// Desplaza la fila de pestañas `delta` píxeles.
+    fn scroll_tabs_by(&mut self, delta: f32) -> Task<Message> {
+        let order = self.workspace.tabs();
+        if !self.tab_strip.overflows(order) || delta == 0.0 {
+            return Task::none();
+        }
+        let target = self.tab_strip.scrolled_by(order, delta);
+        self.tab_strip.set_offset(target);
+        iced::widget::operation::scroll_to(
+            tab_strip::SCROLL_ID,
+            scrollable::AbsoluteOffset { x: target, y: 0.0 },
+        )
+    }
+
+    /// Lleva a la vista la pestaña activa si ha cambiado o cambiaron las medidas.
+    fn reveal_active_tab(&mut self) -> Task<Message> {
+        let order = self.workspace.tabs();
+        self.tab_strip.retain(order);
+        match self.tab_strip.reveal(order, self.workspace.active_id()) {
+            Some(target) => iced::widget::operation::scroll_to(
+                tab_strip::SCROLL_ID,
+                scrollable::AbsoluteOffset { x: target, y: 0.0 },
+            ),
+            None => Task::none(),
+        }
     }
 
     fn tab<'a>(&self, document: &'a Document) -> Element<'a, Message> {
@@ -2290,6 +2460,29 @@ fn tab_style(
 
 /// Fondo de la barra de pestañas: el del editor oscurecido (o aclarado en temas claros)
 /// para que las pestañas destaquen sobre ella.
+const CHEVRON_DOWN: &[u8] = include_bytes!("../icons/chevron.svg");
+const CHEVRON_LEFT: &[u8] = include_bytes!("../icons/chevron-left.svg");
+const CHEVRON_RIGHT: &[u8] = include_bytes!("../icons/chevron-right.svg");
+
+/// Icono de la barra de pestañas, teñido con el color del texto (atenuado si no se puede
+/// pulsar).
+fn tab_bar_icon(bytes: &'static [u8], enabled: bool) -> Element<'static, Message> {
+    svg(svg::Handle::from_memory(bytes))
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0))
+        .style(move |theme: &Theme, _status| {
+            let palette = theme.extended_palette();
+            svg::Style {
+                color: Some(if enabled {
+                    palette.background.base.text
+                } else {
+                    palette.background.strong.color
+                }),
+            }
+        })
+        .into()
+}
+
 fn tab_bar_color(theme: &Theme) -> iced::Color {
     let base = theme.extended_palette().background.base.color;
     let factor = if theme.extended_palette().is_dark {
@@ -2366,6 +2559,15 @@ fn affects_session(message: &Message) -> bool {
             | Message::ModifiersChanged(_)
             | Message::TabUnhovered(_)
             | Message::MouseReleased
+            | Message::TabMeasured(..)
+            | Message::NewTabMeasured(_)
+            | Message::TabAreaMeasured(_)
+            | Message::TabViewportMeasured(_)
+            | Message::TabsScrolled(_)
+            | Message::TabsWheel(_)
+            | Message::TabsArrow(_)
+            | Message::TabsHoldTick(_)
+            | Message::TabList(_)
             | Message::OpenPalette
             | Message::PaletteInput(_)
             | Message::PaletteMove(_)

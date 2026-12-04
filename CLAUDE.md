@@ -321,6 +321,13 @@ mensaje en español.
   - Pestañas: la barra usa el fondo del editor oscurecido (`tab_bar_color`), la activa
     toma el del editor con una raya de color arriba y el nombre en seminegrita; botón
     «+» tras la última.
+    Si no caben (`tab_strip.rs`, `TabStrip`: anchos medidos con `sensor` de iced de cada
+    pestaña, del «+», de la zona y de lo visible), la fila es un `scrollable` horizontal
+    (`SCROLL_ID`) con flechas ‹ › a los lados (clic y repetición al mantener, `TabsHoldTick`),
+    la rueda vertical la desplaza a los lados (`TabsWheel`) y el «+» queda fijo a la derecha;
+    la pestaña activa se lleva a la vista (`reveal_active_tab`, al final de cada `update`).
+    Al final, ⌄ abre la lista de todas las pestañas (`MenuTarget::Tabs`,
+    `ContextAction::ActivateTab`).
   - Cerrar la última pestaña cierra la aplicación (`exit_if_empty`: guarda la sesión, que
     queda vacía, y sale; si no puede guardarla, se queda con un documento nuevo).
   - Cerrar varias pestañas usa `close_queue` con `Then::CloseAndContinue`.
