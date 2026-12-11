@@ -26,6 +26,8 @@ use crate::palette::fuzzy_score;
 pub const COMPLETION_ROWS: usize = 10;
 /// Letras de una palabra a partir de las cuales se pide autocompletado al escribir.
 const AUTO_COMPLETE_AFTER: usize = 2;
+/// Palabras del documento que se proponen como máximo.
+const WORD_COMPLETIONS: usize = 50;
 
 /// Un servidor en marcha.
 struct ServerEntry {
@@ -61,13 +63,16 @@ struct Converted {
 #[derive(Debug)]
 pub struct Completion {
     pub document: DocumentId,
-    server: ServerId,
+    /// Servidor que dio las propuestas; `None` = palabras del documento.
+    server: Option<ServerId>,
     /// Índice donde empieza lo que se está completando.
     anchor: usize,
     items: Vec<CompletionItem>,
     /// Índices de `items` que encajan con lo escrito, de mejor a peor.
     visible: Vec<usize>,
     pub selected: usize,
+    /// Intro acepta la propuesta (no en las palabras de un texto plano).
+    pub accepts_enter: bool,
 }
 
 impl Completion {
@@ -142,7 +147,22 @@ fn to_index(buffer: &Buffer, position: Position, encoding: PositionEncoding) -> 
 }
 
 fn is_identifier(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    lorca_core::is_word_char(c)
+}
+
+/// Propuesta con una palabra del documento (`rank`: su puesto por cercanía).
+fn word_item(word: String, rank: usize) -> CompletionItem {
+    CompletionItem {
+        label: word.clone(),
+        detail: None,
+        kind: "abc",
+        filter_text: word.clone(),
+        sort_text: format!("{rank:05}"),
+        text: word,
+        cursor: None,
+        range: None,
+        additional_edits: Vec::new(),
+    }
 }
 
 /// Inicio de la palabra (identificador) que acaba en `index`.
@@ -763,7 +783,12 @@ impl Lorca {
     /// Pide autocompletado en el cursor. `manual` si lo pidió el usuario (⌃Espacio).
     pub(super) fn request_completion(&mut self, trigger: Option<String>, manual: bool) {
         let Some((document, server, path, position, head)) = self.lsp_target() else {
-            if manual {
+            // Sin servidor: palabras del documento.
+            let found = self
+                .workspace
+                .active_id()
+                .is_some_and(|id| self.word_completion(id));
+            if manual && !found {
                 self.no_server_notice();
             }
             return;
@@ -795,16 +820,22 @@ impl Lorca {
             return;
         }
         self.lsp.completion_request = None;
-        if items.is_empty() || self.workspace.active_id() != Some(pending.document) {
+        if self.workspace.active_id() != Some(pending.document) {
+            return;
+        }
+        if items.is_empty() {
+            // El servidor no propone nada: palabras del documento.
+            self.word_completion(pending.document);
             return;
         }
         self.lsp.completion = Some(Completion {
             document: pending.document,
-            server,
+            server: Some(server),
             anchor: pending.anchor,
             items,
             visible: Vec::new(),
             selected: 0,
+            accepts_enter: true,
         });
         self.refilter_completion();
     }
@@ -835,7 +866,16 @@ impl Lorca {
             self.lsp.completion = None;
             return;
         };
-        let visible = filter_completions(&completion.items, &prefix);
+        let mut visible = filter_completions(&completion.items, &prefix);
+        if completion.server.is_none() {
+            // Una palabra ya escrita entera no hace falta proponerla.
+            visible.retain(|&index| {
+                completion
+                    .items
+                    .get(index)
+                    .is_some_and(|item| item.text != prefix)
+            });
+        }
         if visible.is_empty() {
             self.lsp.completion = None;
             return;
@@ -882,11 +922,9 @@ impl Lorca {
                 return;
             }
         }
-        let Some(doc) = self.lsp.documents.get(&id) else {
-            return;
-        };
-        let triggers = self
-            .lsp_client(doc.server)
+        let server = self.lsp.documents.get(&id).map(|doc| doc.server);
+        let triggers = server
+            .and_then(|server| self.lsp_client(server))
             .map(|c| c.capabilities().trigger_characters)
             .unwrap_or_default();
         let last = typed.chars().last();
@@ -906,8 +944,54 @@ impl Lorca {
             && head - word_start(document.editor.buffer(), head) >= AUTO_COMPLETE_AFTER
             && self.lsp.completion_request.is_none()
         {
-            self.request_completion(None, false);
+            if server.is_some() {
+                self.request_completion(None, false);
+            } else {
+                self.word_completion(id);
+            }
         }
+    }
+
+    /// Abre el desplegable con las palabras del documento que empiezan como la que hay
+    /// antes del cursor. No en los textos con formato (Markdown). `true` si hay alguna.
+    fn word_completion(&mut self, id: DocumentId) -> bool {
+        let Some(document) = self.workspace.document(id) else {
+            return false;
+        };
+        let editor = &document.editor;
+        let accepts_enter = document.language() != Language::PlainText;
+        if document.language() == Language::Markdown
+            || editor.selections().len() != 1
+            || !editor.selection().is_empty()
+        {
+            return false;
+        }
+        let buffer = editor.buffer();
+        let head = editor.selection().head;
+        let anchor = word_start(buffer, head);
+        let Ok(prefix) = buffer.slice(anchor..head) else {
+            return false;
+        };
+        let items: Vec<CompletionItem> =
+            lorca_core::word_completions(buffer, head, &prefix, WORD_COMPLETIONS)
+                .into_iter()
+                .enumerate()
+                .map(|(rank, word)| word_item(word, rank))
+                .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.lsp.completion = Some(Completion {
+            document: id,
+            server: None,
+            anchor,
+            items,
+            visible: Vec::new(),
+            selected: 0,
+            accepts_enter,
+        });
+        self.refilter_completion();
+        self.lsp.completion.is_some()
     }
 
     /// ↑, ↓ e Intro/Tab con el desplegable abierto.
@@ -940,8 +1024,9 @@ impl Lorca {
         else {
             return;
         };
-        let encoding = self
-            .lsp_client(completion.server)
+        let encoding = completion
+            .server
+            .and_then(|server| self.lsp_client(server))
             .map(Client::encoding)
             .unwrap_or_default();
         let Some(document) = self.workspace.document_mut(completion.document) else {

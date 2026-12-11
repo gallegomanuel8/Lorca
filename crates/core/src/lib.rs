@@ -18,6 +18,7 @@ mod position;
 mod selection;
 mod stats;
 mod text_format;
+mod words;
 mod wrap;
 
 pub use bookmarks::Bookmarks;
@@ -33,4 +34,5 @@ pub use position::Position;
 pub use selection::Selection;
 pub use stats::TextStats;
 pub use text_format::{LoadedText, TextFormat, load_bytes, save_bytes};
+pub use words::{is_word_char, word_completions};
 pub use wrap::{Row, Rows, WrapLayout, wrap_line};

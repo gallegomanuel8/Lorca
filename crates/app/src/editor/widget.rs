@@ -61,6 +61,9 @@ pub struct ViewOptions {
     pub metrics: Metrics,
     /// Hay un desplegable de autocompletado: ↑, ↓, Intro y Tab son para él.
     pub completion_open: bool,
+    /// Intro acepta la propuesta (si no, solo Tab: en texto plano Intro sigue siendo un
+    /// salto de línea).
+    pub completion_enter: bool,
 }
 
 /// Gravedad de un subrayado de diagnóstico.
@@ -521,7 +524,8 @@ impl<Message> Widget<Message, Theme, Renderer> for CodeEditor<'_, Message> {
                 state.modifiers = *modifiers;
                 let key = editing_key(key, modified_key, *location);
                 if self.options.completion_open
-                    && let Some(key) = completion_key(key, *modifiers)
+                    && let Some(key) =
+                        completion_key(key, *modifiers, self.options.completion_enter)
                 {
                     self.publish(shell, EditorAction::Completion(key));
                     shell.capture_event();
@@ -1295,7 +1299,11 @@ impl LineRanges<'_> {
 }
 
 /// Tecla para el desplegable de autocompletado (sin modificadores).
-fn completion_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<CompletionKey> {
+fn completion_key(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+    enter: bool,
+) -> Option<CompletionKey> {
     use keyboard::key::Named;
     if modifiers.command() || modifiers.alt() || modifiers.shift() || modifiers.control() {
         return None;
@@ -1303,7 +1311,8 @@ fn completion_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option
     match key {
         keyboard::Key::Named(Named::ArrowUp) => Some(CompletionKey::Up),
         keyboard::Key::Named(Named::ArrowDown) => Some(CompletionKey::Down),
-        keyboard::Key::Named(Named::Enter | Named::Tab) => Some(CompletionKey::Accept),
+        keyboard::Key::Named(Named::Tab) => Some(CompletionKey::Accept),
+        keyboard::Key::Named(Named::Enter) if enter => Some(CompletionKey::Accept),
         _ => None,
     }
 }

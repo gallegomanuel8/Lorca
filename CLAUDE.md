@@ -246,6 +246,8 @@ mensaje en español.
     vista previa y al soltar publica `EditorAction::ResizeImage`; doble clic = tamaño
     original. Nunca más ancha que el texto.
   - Rejilla monoespaciada: ancho de celda medido de `Font::MONOSPACE`.
+    Margen superior `TOP_PADDING` (`Geometry::outer` = límites del widget, `bounds` = zona
+    de las filas, debajo del margen).
   - Ajuste de línea (`Config::wrap_markdown`, «Ver → Ajuste de línea al ver las marcas»):
     solo en los textos con formato vistos con sus marcas (con formato ya se ajustan; el
     texto plano y el código no). `DocView` (ya no es `Copy`; el widget lo
@@ -376,6 +378,11 @@ mensaje en español.
       servidores». Antes de cada petición se sincroniza el documento para que el servidor
       vea el último texto. Diagnósticos convertidos a caracteres por (versión,
       generación) en `refresh_diagnostics`.
+    - Sin servidor (o si el servidor no propone nada), el desplegable ofrece palabras del
+      documento (`lorca_core::word_completions`: empiezan como la que se escribe, las más
+      cercanas al cursor primero; `Completion::server` = `None`). En todos los lenguajes
+      salvo Markdown. En texto plano Intro no acepta la propuesta, solo Tab
+      (`Completion::accepts_enter` → `ViewOptions::completion_enter`).
     - `lsp_view.rs`: suscripción `events()` (manda primero `LspConnected` con el canal
       que usan los clientes) y desplegables (`stack` + `pin`) colocados con el punto que
       publica el widget (`EditorAction::CursorPoint`). Con el desplegable abierto el widget

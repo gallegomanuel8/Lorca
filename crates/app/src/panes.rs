@@ -130,6 +130,7 @@ impl Lorca {
                 .completion
                 .as_ref()
                 .is_some_and(|c| c.document == id),
+            completion_enter: self.lsp.completion.as_ref().is_none_or(|c| c.accepts_enter),
         };
         // Texto con formato (Markdown): se edita viendo el formato (WYSIWYG).
         if self.is_rich(document.language()) {
