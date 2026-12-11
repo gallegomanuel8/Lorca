@@ -49,6 +49,8 @@ impl Default for Metrics {
 pub const INDENT: &str = "    ";
 /// Margen entre el canal de números de línea y el texto.
 pub const TEXT_PADDING: f32 = 6.0;
+/// Margen entre el borde superior del editor (las pestañas) y la primera fila.
+pub const TOP_PADDING: f32 = 10.0;
 
 /// Desplazamiento de rueda o touchpad que equivale a un paso de zoom, en píxeles.
 const PIXELS_PER_ZOOM_STEP: f32 = 40.0;

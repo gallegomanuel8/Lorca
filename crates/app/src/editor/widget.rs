@@ -23,7 +23,7 @@ use super::keymap::{KeyCommand, editing_key, map_key};
 use super::palette::EditorColors;
 use super::scrollbar::{ARROW_DELAY, ARROW_REPEAT, Axis, Hit, SCROLLBAR_SIZE, Track};
 use super::view::{longest_line, max_scroll};
-use super::{ClickKind, DocView, EditorAction, Metrics, TEXT_PADDING, Viewport};
+use super::{ClickKind, DocView, EditorAction, Metrics, TEXT_PADDING, TOP_PADDING, Viewport};
 
 /// Periodo de parpadeo del cursor.
 const BLINK_MILLIS: u128 = 530;
@@ -187,6 +187,9 @@ impl State {
 
 /// Rectángulos del widget calculados a partir de sus límites.
 struct Geometry {
+    /// Límites del widget, con el margen superior.
+    outer: Rectangle,
+    /// Zona de las filas (sin el margen superior).
     bounds: Rectangle,
     gutter: Rectangle,
     text_area: Rectangle,
@@ -199,7 +202,13 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn new(bounds: Rectangle, cell: f32, rows: Rows<'_>, longest: usize, metrics: Metrics) -> Self {
+    fn new(outer: Rectangle, cell: f32, rows: Rows<'_>, longest: usize, metrics: Metrics) -> Self {
+        let top = TOP_PADDING.min(outer.height);
+        let bounds = Rectangle {
+            y: outer.y + top,
+            height: outer.height - top,
+            ..outer
+        };
         let line_count = rows.row(rows.count()).line + 1;
         let digits = line_count.to_string().len().max(3);
         let gutter_width = (digits as f32 + 2.0) * cell;
@@ -213,6 +222,7 @@ impl Geometry {
             ..bounds
         };
         Self {
+            outer,
             bounds,
             gutter,
             text_area,
@@ -733,8 +743,17 @@ impl<Message> Widget<Message, Theme, Renderer> for CodeEditor<'_, Message> {
         };
         let view = self.view;
 
-        fill(renderer, geometry.text_area, colors.background);
-        fill(renderer, geometry.gutter, colors.gutter);
+        // El margen superior toma el color de lo que tiene debajo.
+        fill(renderer, geometry.outer, colors.background);
+        fill(
+            renderer,
+            Rectangle {
+                y: geometry.outer.y,
+                height: geometry.gutter.height + (geometry.bounds.y - geometry.outer.y),
+                ..geometry.gutter
+            },
+            colors.gutter,
+        );
 
         let first_row = (view.scroll_y / geometry.metrics.line_height)
             .floor()
