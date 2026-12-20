@@ -1407,11 +1407,6 @@ impl Lorca {
     // --- Edición ----------------------------------------------------------------------
 
     fn apply_editor_action(&mut self, id: DocumentId, action: EditorAction) {
-        // La tecla Tab inserta lo que diga la configuración (espacios o tabulador).
-        let action = match action {
-            EditorAction::Indent => EditorAction::Insert(self.config.indent_unit()),
-            other => other,
-        };
         if matches!(
             action,
             EditorAction::Click { .. } | EditorAction::GoToDefinition { .. }
@@ -1453,7 +1448,15 @@ impl Lorca {
             .flatten()
         {
             Some(result) => result,
-            None => apply_action(action, &mut document.editor, view, view.viewport),
+            None => {
+                // Tab inserta lo que diga la configuración (espacios o tabulador); ⇧Tab
+                // solo hace algo en las tablas.
+                let action = match action {
+                    EditorAction::Indent => EditorAction::Insert(self.config.indent_unit()),
+                    other => other,
+                };
+                apply_action(action, &mut document.editor, view, view.viewport)
+            }
         };
         if rich {
             editor::rich_edit::snap_cursor(&mut document.editor);

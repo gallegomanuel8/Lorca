@@ -27,8 +27,11 @@ pub use markup::{
 };
 pub use pdf::{FontFiles, PdfError, PdfFonts, markdown_to_pdf};
 pub use rich::{
-    Block, CharStyle, CodeFences, LineMarkup, ListContinuation, continue_list, parse_line,
-    parse_line_in, spacing_column, toggle_task, typed_markdown, typing_style,
+    Block, CharStyle, CodeFences, LineMarkup, ListContinuation, continue_list, parse_inline,
+    parse_line, parse_line_in, spacing_column, toggle_task, typed_markdown, typing_style,
 };
 pub use sql::format_sql;
-pub use table::{CellAlign, is_table_row, table_alignments, table_cells};
+pub use table::{
+    CellAlign, empty_row, is_table_row, table_alignments, table_cell_at, table_cells, table_snap,
+    table_step,
+};

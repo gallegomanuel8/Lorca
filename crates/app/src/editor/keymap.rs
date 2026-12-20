@@ -127,11 +127,15 @@ pub fn map_key(
                 });
             }
             Named::Enter => return edit(EditorAction::Newline),
-            // Ctrl+Tab cambia de pestaña y Mayús+Tab (desindentar) llegará más adelante.
+            // Ctrl+Tab cambia de pestaña; Mayús+Tab va a la celda anterior de una tabla.
             Named::Tab => {
-                let plain =
-                    !extend && !modifiers.control() && !modifiers.alt() && !modifiers.logo();
-                return plain.then_some(KeyCommand::Edit(EditorAction::Indent));
+                let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
+                let action = if extend {
+                    EditorAction::Outdent
+                } else {
+                    EditorAction::Indent
+                };
+                return plain.then_some(KeyCommand::Edit(action));
             }
             Named::Escape => return edit(EditorAction::CollapseSelection),
             // El resto (espacio incluido) sigue como texto.
@@ -232,7 +236,10 @@ mod tests {
         assert_eq!(character("s", Modifiers::COMMAND), None);
         assert_eq!(character("z", Modifiers::COMMAND), None);
         assert_eq!(named(Named::Tab, Modifiers::CTRL), None);
-        assert_eq!(named(Named::Tab, Modifiers::SHIFT), None);
+        assert_eq!(
+            named(Named::Tab, Modifiers::SHIFT),
+            Some(KeyCommand::Edit(EditorAction::Outdent))
+        );
     }
 
     #[test]

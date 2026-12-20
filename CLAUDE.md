@@ -243,7 +243,18 @@ mensaje en español.
     (fila separadora `|---|`) como tabla: bordes, cabecera en negrita, formato de cada celda
     (`build_line` por celda), alineación de la separadora y columnas repartidas
     (`column_widths`). Su primera línea ocupa el alto de la tabla y las demás 0 (`tops`).
-    Celdas y alineaciones: `lorca_formats::{table_cells, table_alignments}`.
+    Celdas y alineaciones: `lorca_formats::{table_cells, table_alignments}` (el contenido de
+    una celda es lo que hay entre las `|` sin un espacio de relleno a cada lado; los demás
+    espacios cuentan, para poder escribirlos al final). Siempre dibujadas: se edita dentro de
+    las celdas. Cursor y selección con `TableView::{caret, hit}` (celdas maquetadas con
+    `parse_inline`, sin bloques); reglas en `rich_edit::apply_in_table` (con
+    `lorca_formats::{table_snap, table_step, empty_row}`): el cursor no sale de las celdas
+    (la separadora lleva a la cabecera), ←/→ de celda en celda, Tab/⇧Tab
+    (`EditorAction::Outdent`, que fuera de las tablas no hace nada) e Intro cambian de celda
+    y en la última fila añaden una, Retroceso/Suprimir no borran `|`, una `|` escrita se
+    escapa (`\|`), los saltos pegados pasan a espacios y borrar una selección dentro de la
+    tabla vacía solo el contenido de las celdas (si se sale de la tabla, se borra como
+    siempre).
     Tareas: `- [ ] texto` / `- [x]` (`Block::Task`, `ListKind::Task`): se ve una casilla
     (en el `[`, `CharStyle::checkbox`: un espacio largo y la casilla dibujada con quads en
     `draw_task_box`; los símbolos ☐/☑ salían de tamaños distintos); clic en ella (`State::task_box_at`) →

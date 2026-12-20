@@ -54,6 +54,8 @@ pub enum EditorAction {
     PasteImage,
     Newline,
     Indent,
+    /// ⇧Tab: en una tabla, celda anterior; en lo demás, nada (por ahora).
+    Outdent,
     Backspace,
     Delete,
     DeleteWordBackward,
@@ -249,6 +251,7 @@ pub fn apply_action(
         EditorAction::Insert(text) | EditorAction::Paste(text) => editor.insert_text(&text)?,
         EditorAction::Newline => editor.insert_newline()?,
         EditorAction::Indent => editor.insert_text(INDENT)?,
+        EditorAction::Outdent => {}
         EditorAction::Backspace => editor.backspace()?,
         EditorAction::Delete => editor.delete_forward()?,
         EditorAction::DeleteWordBackward => editor.delete_word_backward()?,

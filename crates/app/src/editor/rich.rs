@@ -4,9 +4,9 @@
 //! texto).
 //!
 //! Las tablas se dibujan como tabla (`TableView`: bordes, cabecera en negrita, el formato de
-//! cada celda) mientras el cursor está fuera; con el cursor en una de sus líneas se ven tal
-//! cual, en monoespaciada, para editarlas. Su primera línea ocupa el alto de la tabla y las
-//! demás no ocupan nada.
+//! cada celda) y se editan dentro de las celdas: el cursor y la selección se colocan en
+//! ellas (`TableView::caret`) y `rich_edit` impide que se rompan las `|`. Su primera línea
+//! ocupa el alto de la tabla y las demás no ocupan nada.
 //!
 //! Igual que el editor de código, el widget solo lee [`EditorState`] y publica
 //! [`EditorAction`]. Cada línea del documento es un párrafo de iced (con ajuste de línea)
@@ -45,8 +45,8 @@ use iced::{
 };
 use lorca_core::{EditorState, Motion};
 use lorca_formats::{
-    Block, CellAlign, CharStyle, CodeFences, LineMarkup, is_table_row, parse_image, parse_line_in,
-    table_alignments, table_cells,
+    Block, CellAlign, CharStyle, CodeFences, LineMarkup, is_table_row, parse_image, parse_inline,
+    parse_line_in, table_alignments, table_cells,
 };
 use lorca_syntax::{Highlights, StyledSpan};
 
@@ -219,6 +219,24 @@ impl TableView {
         Point::new(x + CELL_PAD_X + offset, row.top + CELL_PAD_Y)
     }
 
+    /// Cursor (x, y, alto, relativos a la tabla) en la columna `col` de la línea `line`.
+    fn caret(&self, line: usize, col: usize) -> Option<(f32, f32, f32)> {
+        let row = self.rows.iter().find(|row| row.line == line)?;
+        let len = |cell: &TableCell| cell.layout.markup.chars.len();
+        let column = row
+            .cells
+            .iter()
+            .position(|cell| cell.start <= col && col <= cell.start + len(cell))
+            .or_else(|| row.cells.iter().rposition(|cell| cell.start <= col))
+            .unwrap_or(0);
+        let cell = row.cells.get(column)?;
+        let local = col.saturating_sub(cell.start).min(len(cell));
+        let byte = cell.layout.col_byte.get(local).copied().unwrap_or(0);
+        let (x, y, height) = caret_in(&cell.layout, byte)?;
+        let at = self.cell_origin(row, column, cell);
+        Some((at.x + x, at.y + cell.layout.text_top + y, height))
+    }
+
     /// (línea, columna) del documento bajo un punto relativo a la tabla.
     fn hit(&self, point: Point) -> Option<(usize, usize)> {
         let row = self
@@ -363,8 +381,8 @@ struct State {
     tables: Vec<TableView>,
     /// Cada maquetación de las líneas cambia este número.
     generation: u64,
-    /// (generación, primeras líneas de las tablas que se ven tal cual) de `tables`.
-    tables_for: Option<(u64, Vec<usize>)>,
+    /// Generación de la maquetación de `tables`.
+    tables_for: Option<u64>,
 }
 
 impl Default for State {
@@ -421,6 +439,16 @@ impl State {
 
     /// Rectángulo del cursor en la columna `col` de `line` (coordenadas del contenido).
     fn caret(&self, line: usize, col: usize) -> Option<Rectangle> {
+        if let Some(table) = self.table_of(line) {
+            let top = self.tops.get(table.lines.start).copied()? + TABLE_GAP;
+            let (x, y, height) = table.caret(line, col)?;
+            return Some(Rectangle {
+                x,
+                y: top + y,
+                width: 2.0,
+                height,
+            });
+        }
         let layout = self.lines.get(line)?;
         let top = self.tops.get(line).copied()?;
         let byte = layout.col_byte.get(col).copied().unwrap_or(0);
@@ -639,21 +667,24 @@ fn line_image(
 /// Separador invisible sin corte de línea (U+2060). Ver `build_line`.
 const WORD_JOINER: char = '\u{2060}';
 
-/// Maqueta una línea para la anchura `width` (`bold`: todo en negrita, para la cabecera de
-/// las tablas).
+/// Maqueta una línea para la anchura `width`. `cell`: es el contenido de una celda de tabla
+/// (solo estilos en línea; `Some(true)` en la cabecera, todo en negrita).
 #[allow(clippy::too_many_arguments)]
 fn build_line(
     text: &str,
     code: Option<Vec<StyledSpan>>,
-    bold: bool,
+    cell: Option<bool>,
     width: f32,
     base: f32,
     colors: &EditorColors,
     document: Option<&Path>,
     renderer: &Renderer,
 ) -> LineLayout {
-    let mut markup = parse_line_in(text, code.is_some());
-    if bold {
+    let mut markup = match cell {
+        Some(_) => parse_inline(text),
+        None => parse_line_in(text, code.is_some()),
+    };
+    if cell == Some(true) {
         markup.chars.iter_mut().for_each(|style| style.bold = true);
     }
     let fence = markup.block == Block::Raw && is_fence(text);
@@ -919,7 +950,7 @@ impl<Message> RichEditor<'_, Message> {
                 build_line(
                     &text,
                     code,
-                    false,
+                    None,
                     width,
                     self.metrics.font_size,
                     self.colors,
@@ -935,16 +966,12 @@ impl<Message> RichEditor<'_, Message> {
         state.built_path = self.document.map(Path::to_path_buf);
     }
 
-    /// Decide qué tablas se dibujan como tabla (las que no tienen un cursor dentro), las
-    /// maqueta y recalcula la altura de cada línea.
+    /// Busca las tablas (filas seguidas con la separadora en la segunda), las maqueta y
+    /// recalcula la altura de cada línea.
     fn refresh_tables(&self, state: &mut State, width: f32, renderer: &Renderer) {
-        let buffer = self.editor.buffer();
-        let cursor_lines: Vec<usize> = self
-            .editor
-            .selections()
-            .iter()
-            .map(|selection| buffer.char_to_line(selection.head))
-            .collect();
+        if state.tables_for == Some(state.generation) {
+            return;
+        }
         // Bloques de filas de tabla seguidas (fuera del código) con su fila separadora.
         let mut blocks = Vec::new();
         let mut line = 0;
@@ -966,21 +993,11 @@ impl<Message> RichEditor<'_, Message> {
                 blocks.push(start..line);
             }
         }
-        let raw: Vec<usize> = blocks
-            .iter()
-            .filter(|block| cursor_lines.iter().any(|line| block.contains(line)))
-            .map(|block| block.start)
-            .collect();
-        let key = (state.generation, raw);
-        if state.tables_for.as_ref() == Some(&key) {
-            return;
-        }
         state.tables = blocks
             .into_iter()
-            .filter(|block| !key.1.contains(&block.start))
             .map(|block| self.build_table(state, block, width, renderer))
             .collect();
-        state.tables_for = Some(key);
+        state.tables_for = Some(state.generation);
 
         let mut tops = Vec::with_capacity(state.lines.len() + 1);
         let mut y = 0.0;
@@ -1011,7 +1028,7 @@ impl<Message> RichEditor<'_, Message> {
             build_line(
                 text,
                 None,
-                bold,
+                Some(bold),
                 width,
                 self.metrics.font_size,
                 self.colors,
@@ -1611,12 +1628,38 @@ impl<Message> Widget<Message, Theme, Renderer> for RichEditor<'_, Message> {
                                 .lines
                                 .get(table.lines.end - 1)
                                 .map_or(0, |l| l.text.chars().count());
-                        let selected = selections.iter().any(|selection| {
-                            let range = selection.range();
-                            !range.is_empty() && range.start < end && range.end > line_start
-                        });
+                        let touches = |range: &Range<usize>| {
+                            !range.is_empty() && range.start <= end && range.end >= line_start
+                        };
+                        // Coincidencias, marcas y selecciones que tocan la tabla.
+                        let current = self.current_match.and_then(|index| self.matches.get(index));
+                        let mut ranges: Vec<(Range<usize>, Color)> = Vec::new();
+                        for (list, color) in
+                            [(self.marks, colors.mark), (self.matches, colors.found)]
+                        {
+                            ranges.extend(list.iter().filter(|r| touches(r)).map(|range| {
+                                let color = if Some(range) == current {
+                                    colors.found_current
+                                } else {
+                                    color
+                                };
+                                (range.clone(), color)
+                            }));
+                        }
+                        ranges.extend(
+                            selections
+                                .iter()
+                                .map(|selection| selection.range())
+                                .filter(|range| touches(range))
+                                .map(|range| (range, colors.selection)),
+                        );
+                        let starts: Vec<usize> = table
+                            .rows
+                            .iter()
+                            .map(|row| buffer.line_start(row.line))
+                            .collect();
                         let at = Point::new(origin.x, origin.y + top + TABLE_GAP);
-                        draw_table(renderer, table, at, selected, colors, bounds);
+                        draw_table(renderer, table, at, &starts, &ranges, colors, bounds);
                     }
                     continue;
                 }
@@ -2057,12 +2100,15 @@ fn draw_paragraph(
     }
 }
 
-/// Tabla dibujada en `at`: fondo de la cabecera, selección, celdas y bordes.
+/// Tabla dibujada en `at`: fondo de la cabecera, rangos resaltados (selección,
+/// coincidencias; `starts`: índice del documento donde empieza la línea de cada fila),
+/// celdas y bordes.
 fn draw_table(
     renderer: &mut Renderer,
     table: &TableView,
     at: Point,
-    selected: bool,
+    starts: &[usize],
+    ranges: &[(Range<usize>, Color)],
     colors: &EditorColors,
     clip: Rectangle,
 ) {
@@ -2077,17 +2123,23 @@ fn draw_table(
             },
         );
     }
-    if selected {
-        fill(
-            renderer,
-            Rectangle::new(at, Size::new(width, table.height)),
-            colors.selection,
-        );
-    }
-    for row in &table.rows {
+    for (row, start) in table.rows.iter().zip(starts) {
         for (column, cell) in row.cells.iter().enumerate() {
             let origin = table.cell_origin(row, column, cell);
-            let point = Point::new(at.x + origin.x, at.y + origin.y + cell.layout.text_top);
+            let corner = Point::new(at.x + origin.x, at.y + origin.y);
+            for (range, color) in ranges {
+                fill_columns(
+                    renderer,
+                    &cell.layout,
+                    corner,
+                    0.0,
+                    start + cell.start,
+                    range,
+                    false,
+                    *color,
+                );
+            }
+            let point = Point::new(corner.x, corner.y + cell.layout.text_top);
             draw_paragraph(renderer, &cell.layout, point, colors, clip);
         }
     }

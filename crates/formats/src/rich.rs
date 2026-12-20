@@ -446,6 +446,19 @@ pub fn parse_line(line: &str) -> LineMarkup {
     }
 }
 
+/// Solo los estilos en línea (negrita, cursiva, código, vínculos…) de un texto, sin
+/// bloques: el contenido de una celda de tabla («- a» no es una viñeta).
+pub fn parse_inline(text: &str) -> LineMarkup {
+    let chars: Vec<char> = text.chars().collect();
+    let mut styles = vec![CharStyle::default(); chars.len()];
+    inline_styles(&chars, 0, &mut styles);
+    LineMarkup {
+        block: Block::Paragraph,
+        chars: styles,
+        prefix: 0,
+    }
+}
+
 /// Marca los estilos dentro de la línea a partir de `from`.
 fn inline_styles(chars: &[char], from: usize, styles: &mut [CharStyle]) {
     let mut used = vec![false; chars.len()];
