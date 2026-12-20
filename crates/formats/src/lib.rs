@@ -12,6 +12,7 @@ mod markup;
 mod pdf;
 mod rich;
 mod sql;
+mod table;
 
 pub use case::{Case, change_case};
 pub use html::html_to_markdown;
@@ -30,3 +31,4 @@ pub use rich::{
     parse_line_in, spacing_column, toggle_task, typed_markdown, typing_style,
 };
 pub use sql::format_sql;
+pub use table::{CellAlign, is_table_row, table_alignments, table_cells};

@@ -239,6 +239,11 @@ mensaje en español.
     (`RichEditor::highlights`; la gramática de Markdown inyecta la del bloque), que entra en
     la clave de la caché (`LineLayout::code`), y les pone fondo (también a las vallas,
     atenuadas). `rich_edit::markup` hace lo mismo para el cursor y las teclas.
+    Tablas: `TableView` (en `refresh_tables`, tras `rebuild`) dibuja cada tabla con cabecera
+    (fila separadora `|---|`) como tabla: bordes, cabecera en negrita, formato de cada celda
+    (`build_line` por celda), alineación de la separadora y columnas repartidas
+    (`column_widths`). Su primera línea ocupa el alto de la tabla y las demás 0 (`tops`).
+    Celdas y alineaciones: `lorca_formats::{table_cells, table_alignments}`.
     Tareas: `- [ ] texto` / `- [x]` (`Block::Task`, `ListKind::Task`): se ve una casilla
     (en el `[`, `CharStyle::checkbox`: un espacio largo y la casilla dibujada con quads en
     `draw_task_box`; los símbolos ☐/☑ salían de tamaños distintos); clic en ella (`State::task_box_at`) →
