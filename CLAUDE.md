@@ -113,7 +113,10 @@ mensaje en español.
 - `search`: también `search_folder` (crate `ignore`, respeta `.gitignore`, sin binarios
   ni > 5 MB) y `build_hits` (filas de resultados, compartidas con «Buscar todo»).
 - `formats`: `markdown_to_pdf` con `genpdf` y fuentes del sistema (`PdfFonts::system`:
-  Arial/Courier en macOS y Windows, DejaVu en Linux). Ejemplo `md2pdf`. El PDF incrusta
+  Arial/Courier en macOS y Windows, DejaVu en Linux). Ejemplo `md2pdf`. Como en el editor: cada línea
+  en la suya (`SoftBreak` = salto), viñetas «•», tareas con la casilla dibujada (`TaskItem`;
+  Arial no tiene ☐/☑) y las hechas atenuadas, y tachado con U+0336 tras cada carácter
+  (genpdf no tiene tachado). El PDF incrusta
   las fuentes completas (≈6 MB).
 - `workspace`: `Workspace` (documentos por `DocumentId`, orden de pestañas, activa) y
   `Document` (editor, ruta, número «Sin título N», formato, lenguaje, `DiskStamp`). Sin

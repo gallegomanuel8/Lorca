@@ -6,12 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use genpdf::elements::{
-    Break, FrameCellDecorator, FramedElement, Image, LinearLayout, OrderedList, PaddedElement,
-    Paragraph, TableLayout, UnorderedList,
+    Break, BulletPoint, FrameCellDecorator, FramedElement, Image, LinearLayout, OrderedList,
+    PaddedElement, Paragraph, TableLayout,
 };
 use genpdf::fonts::{FontData, FontFamily};
+use genpdf::render::Area;
 use genpdf::style::{Color, Style};
-use genpdf::{Alignment, Element, SimplePageDecorator};
+use genpdf::{Alignment, Context, Element, Mm, Position, RenderResult, SimplePageDecorator};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// Errores al exportar a PDF.
@@ -282,11 +283,76 @@ fn markdown_options() -> Options {
 
 const LINK_COLOR: Color = Color::Rgb(30, 90, 200);
 const MUTED_COLOR: Color = Color::Rgb(110, 110, 110);
+/// Borde de la casilla de una tarea pendiente.
+const BOX_COLOR: Color = Color::Rgb(120, 120, 120);
+/// Viñeta de las listas (como en el editor).
+const BULLET: &str = "•";
+/// Sangría del contenido de una tarea (la de las viñetas de genpdf).
+const TASK_INDENT: f64 = 10.0;
+/// Raya larga combinable: tras cada carácter, lo tacha (genpdf no tiene tachado).
+const STRIKE: char = '\u{336}';
 
-/// Lista en construcción.
+/// Lista en construcción: cada elemento con su estado de tarea (`None` si no lo es).
 struct ListState {
     ordered: Option<u64>,
-    items: Vec<LinearLayout>,
+    items: Vec<(LinearLayout, Option<bool>)>,
+}
+
+/// Elemento de una lista de tareas: la casilla dibujada a la izquierda (marcada si está
+/// hecha) y el contenido sangrado. Los símbolos ☐/☑ no están en Arial.
+struct TaskItem {
+    element: LinearLayout,
+    done: bool,
+    drawn: bool,
+}
+
+impl Element for TaskItem {
+    fn render(
+        &mut self,
+        context: &Context,
+        area: Area<'_>,
+        style: Style,
+    ) -> Result<RenderResult, genpdf::error::Error> {
+        let mut inner = area.clone();
+        inner.add_offset(Position::new(TASK_INDENT, 0));
+        let mut result = self.element.render(context, inner, style)?;
+        result.size.width += Mm::from(TASK_INDENT);
+        if !self.drawn {
+            self.drawn = true;
+            let line: f64 = style.line_height(&context.font_cache).into();
+            let side = line * 0.6;
+            let x = TASK_INDENT - 2.0 - side;
+            let y = (line - side) / 2.0;
+            let at = |dx: f64, dy: f64| Position::new(Mm::from(x + dx), Mm::from(y + dy));
+            let border = if self.done { LINK_COLOR } else { BOX_COLOR };
+            area.draw_line(
+                vec![
+                    at(0.0, 0.0),
+                    at(side, 0.0),
+                    at(side, side),
+                    at(0.0, side),
+                    at(0.0, 0.0),
+                ],
+                Style::new().with_color(border),
+            );
+            if self.done {
+                area.draw_line(
+                    vec![
+                        at(side * 0.22, side * 0.52),
+                        at(side * 0.42, side * 0.74),
+                        at(side * 0.8, side * 0.28),
+                    ],
+                    Style::new().with_color(LINK_COLOR),
+                );
+            }
+        }
+        Ok(result)
+    }
+}
+
+/// `text` tachado con `STRIKE` (también los espacios, para que la raya sea continua).
+fn struck(text: &str) -> String {
+    text.chars().flat_map(|c| [c, STRIKE]).collect()
 }
 
 /// Tabla en construcción.
@@ -301,6 +367,10 @@ struct Builder {
     /// Contenedores abiertos (documento, elementos de lista, citas…).
     containers: Vec<LinearLayout>,
     lists: Vec<ListState>,
+    /// Elementos de lista abiertos: `Some(hecha)` si son tareas.
+    items: Vec<Option<bool>>,
+    /// Tachados abiertos.
+    strike: usize,
     table: Option<TableState>,
     paragraph: Option<Paragraph>,
     /// Estilo de cada nivel de formato en línea abierto.
@@ -317,6 +387,8 @@ impl Builder {
         Self {
             containers: vec![LinearLayout::vertical()],
             lists: Vec::new(),
+            items: Vec::new(),
+            strike: 0,
             table: None,
             paragraph: None,
             styles: vec![Style::new()],
@@ -366,9 +438,23 @@ impl Builder {
         }
     }
 
+    /// Salto de línea dentro de un párrafo: como en el editor, cada línea en la suya.
+    fn break_line(&mut self) {
+        if self.table.is_some() {
+            self.text(" ", self.style());
+        } else if let Some(paragraph) = self.paragraph.take() {
+            self.push_element(paragraph);
+        }
+    }
+
     fn text(&mut self, text: &str, style: Style) {
+        let text = if self.strike > 0 {
+            struck(text)
+        } else {
+            text.to_owned()
+        };
         let paragraph = self.paragraph.get_or_insert_with(|| Paragraph::new(""));
-        paragraph.push_styled(text.to_owned(), style);
+        paragraph.push_styled(text, style);
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -386,14 +472,19 @@ impl Builder {
                 let style = self.style().and(self.code_style);
                 self.text(&code, style);
             }
-            Event::SoftBreak => self.text(" ", self.style()),
-            Event::HardBreak => self.flush_paragraph(),
+            Event::SoftBreak | Event::HardBreak => self.break_line(),
             Event::Rule => {
                 self.flush_paragraph();
                 self.push_element(Paragraph::new("* * *").aligned(Alignment::Center));
             }
+            // La casilla la dibuja `TaskItem`; las hechas, atenuadas como en el editor.
             Event::TaskListMarker(done) => {
-                self.text(if done { "[x] " } else { "[ ] " }, self.style());
+                if let Some(item) = self.items.last_mut() {
+                    *item = Some(done);
+                    if done {
+                        self.push_style(|s| s.with_color(MUTED_COLOR));
+                    }
+                }
             }
             Event::FootnoteReference(name) => self.text(&format!("[{name}]"), self.style()),
             Event::Html(html) | Event::InlineHtml(html) => {
@@ -478,6 +569,7 @@ impl Builder {
             Tag::Item => {
                 self.flush_paragraph();
                 self.containers.push(LinearLayout::vertical());
+                self.items.push(None);
             }
             Tag::Table(_) => {
                 self.flush_paragraph();
@@ -498,7 +590,10 @@ impl Builder {
             Tag::TableCell => self.paragraph = Some(Paragraph::new("")),
             Tag::Emphasis => self.push_style(Style::italic),
             Tag::Strong => self.push_style(Style::bold),
-            Tag::Strikethrough => self.push_style(|s| s.with_color(MUTED_COLOR)),
+            Tag::Strikethrough => {
+                self.strike += 1;
+                self.push_style(|s| s);
+            }
             Tag::Link { dest_url, .. } => {
                 self.link = Some(dest_url.to_string());
                 self.push_style(|s| s.with_color(LINK_COLOR));
@@ -551,16 +646,31 @@ impl Builder {
             TagEnd::List(_) => {
                 self.flush_paragraph();
                 let Some(list) = self.lists.pop() else { return };
+                let task = |element, done| TaskItem {
+                    element,
+                    done,
+                    drawn: false,
+                };
                 match list.ordered {
                     Some(start) => {
                         let mut ordered =
                             OrderedList::with_start(usize::try_from(start).unwrap_or(1));
-                        list.items.into_iter().for_each(|item| ordered.push(item));
+                        for (item, done) in list.items {
+                            match done {
+                                Some(done) => ordered.push(task(item, done)),
+                                None => ordered.push(item),
+                            }
+                        }
                         self.push_element(ordered);
                     }
                     None => {
-                        let mut unordered = UnorderedList::new();
-                        list.items.into_iter().for_each(|item| unordered.push(item));
+                        let mut unordered = LinearLayout::vertical();
+                        for (item, done) in list.items {
+                            match done {
+                                Some(done) => unordered.push(task(item, done)),
+                                None => unordered.push(BulletPoint::new(item).with_bullet(BULLET)),
+                            }
+                        }
                         self.push_element(unordered);
                     }
                 }
@@ -570,11 +680,15 @@ impl Builder {
             }
             TagEnd::Item => {
                 self.flush_paragraph();
+                let done = self.items.pop().flatten();
+                if done == Some(true) {
+                    self.pop_style();
+                }
                 if self.containers.len() > 1
                     && let Some(item) = self.containers.pop()
                     && let Some(list) = self.lists.last_mut()
                 {
-                    list.items.push(item);
+                    list.items.push((item, done));
                 }
             }
             TagEnd::TableHead => {
@@ -608,7 +722,11 @@ impl Builder {
                 }
                 self.push_element(PaddedElement::new(layout, (1, 0, 2, 0)));
             }
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => self.pop_style(),
+            TagEnd::Strikethrough => {
+                self.strike = self.strike.saturating_sub(1);
+                self.pop_style();
+            }
+            TagEnd::Emphasis | TagEnd::Strong => self.pop_style(),
             TagEnd::Link => {
                 self.pop_style();
                 if let Some(url) = self.link.take()
@@ -653,6 +771,17 @@ mod tests {
         let pdf = markdown_to_pdf(SAMPLE, "Prueba", &fonts, &|_| None).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
         assert!(pdf.len() > 1000);
+    }
+
+    #[test]
+    fn tasks_strikethrough_and_line_breaks_export() {
+        assert_eq!(struck("a b"), "a\u{336} \u{336}b\u{336}");
+        let Ok(fonts) = PdfFonts::system() else {
+            return;
+        };
+        let text = "- [ ] pendiente\n- [x] ~~hecha~~\n1. [x] numerada\n\nuna\notra\n";
+        let pdf = markdown_to_pdf(text, "x", &fonts, &|_| None).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
     }
 
     #[test]
